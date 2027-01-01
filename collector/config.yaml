@@ -1,0 +1,124 @@
+# The OpenTelemetry Collector for one Docker host. It accepts logs, traces and metrics from the
+# apps, adds what no app can know (container and host metrics, HTTP checks), and passes
+# everything on as OTLP. Container output is not read: logs are what an app sends as logs.
+#
+# The server's list of health checks is in a second file (see checks.example.yaml):
+#   --config config.yaml --config checks.yaml
+
+receivers:
+  otlp:
+    protocols:
+      grpc: { endpoint: 0.0.0.0:4317 }
+      http: { endpoint: 0.0.0.0:4318 }
+
+  docker_stats:
+    endpoint: ${env:DOCKER_ENDPOINT:-tcp://socket-proxy:2375}
+    collection_interval: 30s
+    timeout: 20s
+    container_labels_to_resource_attributes:
+      - strict: com.docker.compose.project
+      - strict: com.docker.compose.service
+    metrics:
+      container.restarts: { enabled: true }
+      container.state.health.status: { enabled: true }
+      container.uptime: { enabled: true }
+      container.cpu.usage.kernelmode: { enabled: false }
+      container.cpu.usage.usermode: { enabled: false }
+      # Wrong in the receiver: an average since boot. The backend uses container.cpu.usage.total.
+      container.cpu.utilization: { enabled: false }
+      container.memory.file: { enabled: false }
+      container.memory.total_cache: { enabled: false }
+      container.network.io.usage.rx_dropped: { enabled: false }
+      container.network.io.usage.tx_dropped: { enabled: false }
+
+  host_metrics:
+    collection_interval: 30s
+    root_path: ${env:HOST_ROOT:-/hostfs}
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.time: { enabled: false }
+          system.cpu.utilization: { enabled: true }
+      load: {}
+      memory:
+        metrics:
+          system.memory.utilization: { enabled: true }
+          system.memory.limit: { enabled: true }
+      filesystem:
+        include_mount_points: { mount_points: [/], match_type: strict }
+        metrics:
+          system.filesystem.inodes.usage: { enabled: false }
+          system.filesystem.utilization: { enabled: true }
+      network:
+        exclude: { interfaces: [lo, docker0, "veth.*", "br-.*"], match_type: regexp }
+        metrics:
+          system.network.connections: { enabled: false }
+          system.network.dropped: { enabled: false }
+          system.network.errors: { enabled: false }
+          system.network.packets: { enabled: false }
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 200
+    spike_limit_mib: 50
+  # Query strings can hold search terms and tokens; they are not stored.
+  attributes/private:
+    actions:
+      - { key: url.query, action: delete }
+      - { key: http.target, action: delete }
+  transform/private:
+    trace_statements:
+      - replace_pattern(span.attributes["url.full"], "[?#].*", "") where span.attributes["url.full"] != nil
+      - replace_pattern(span.attributes["http.url"], "[?#].*", "") where span.attributes["http.url"] != nil
+  # One CPU number for the host instead of one per core and state.
+  metrics_transform:
+    transforms:
+      - include: system.cpu.utilization
+        action: update
+        operations:
+          - { action: aggregate_labels, label_set: [state], aggregation_type: mean }
+      # One number per container, whatever networks it is on.
+      - include: ^container\.network\.io\.usage\..*
+        match_type: regexp
+        action: update
+        operations:
+          - { action: aggregate_labels, label_set: [], aggregation_type: sum }
+
+exporters:
+  otlp_http:
+    endpoint: ${env:TELEMETRY_ENDPOINT:-http://telemetry:4318}
+    compression: gzip
+    # The backend can restart (a deploy) without losing anything.
+    sending_queue:
+      num_consumers: 1
+      sizer: items
+      queue_size: 500000
+      storage: file_storage
+      batch: { flush_timeout: 2s, min_size: 1000, max_size: 4000 }
+    retry_on_failure: { enabled: true, max_elapsed_time: 0s }
+
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol
+  health_check:
+    endpoint: 127.0.0.1:13133
+
+service:
+  extensions: [file_storage, health_check]
+  telemetry:
+    logs: { level: warn }
+    metrics: { level: none }
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter]
+      exporters: [otlp_http]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/private, transform/private]
+      exporters: [otlp_http]
+    metrics:
+      receivers: [otlp, docker_stats, host_metrics, http_check]
+      processors: [memory_limiter, metrics_transform]
+      exporters: [otlp_http]

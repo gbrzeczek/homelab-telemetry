@@ -1,0 +1,20 @@
+[package]
+name = "homelab-telemetry"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+flate2 = "1.2.0"
+mime_guess = "2.0.5"
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "logs", "trace", "metrics", "with-serde"] }
+prost = "0.14.6"
+regex-lite = "0.1.9"
+rusqlite = { version = "0.44.0", features = ["bundled", "functions"] }
+rust-embed = "8.14.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tower-http = { version = "0.7.1", features = ["decompression-gzip", "compression-gzip", "set-header", "limit"] }
+ureq = "3.6.1"
