@@ -37,6 +37,27 @@ pub struct Query {
     pub points: Option<i64>,
 }
 
+/// Every metric, with the apps that send it and its labels.
+pub fn catalog(db: &Connection) -> Result<Value> {
+    let mut stmt = db.prepare(
+        "SELECT name, kind, unit, json_group_array(DISTINCT app), (SELECT json_group_array(DISTINCT j.key) FROM series x, json_each(x.attrs) j WHERE x.name = s.name)
+         FROM series s GROUP BY name, kind ORDER BY name",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let list = |i| Ok::<_, rusqlite::Error>(serde_json::from_str::<Value>(&r.get::<_, String>(i)?).unwrap_or_default());
+        Ok(json!({ "name": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?, "unit": r.get::<_, String>(2)?, "apps": list(3)?, "labels": list(4)? }))
+    })?;
+    Ok(Value::Array(rows.collect::<Result<_, _>>()?))
+}
+
+/// The names of one app's metrics.
+pub fn names(db: &Connection, app: &str) -> Result<Vec<String>> {
+    Ok(db
+        .prepare_cached("SELECT DISTINCT name FROM series WHERE app = ? ORDER BY name")?
+        .query_map([app], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
 #[derive(Serialize)]
 pub struct Line {
     pub label: String,

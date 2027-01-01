@@ -1,12 +1,13 @@
 //! OTLP messages to plain rows. Nothing here knows about storage or the apps.
 
 use opentelemetry_proto::tonic::{
-    collector::{logs::v1::ExportLogsServiceRequest, metrics::v1::ExportMetricsServiceRequest},
+    collector::{logs::v1::ExportLogsServiceRequest, metrics::v1::ExportMetricsServiceRequest, trace::v1::ExportTraceServiceRequest},
     common::v1::{AnyValue, KeyValue, any_value},
     metrics::v1::{AggregationTemporality, metric, number_data_point},
     resource::v1::Resource,
+    trace::v1::status::StatusCode,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// Attributes with sorted keys, so that equal sets have equal JSON.
 pub type Attrs = Map<String, Value>;
@@ -21,6 +22,21 @@ pub struct Log {
     pub attrs: Attrs,
     pub trace_id: String,
     pub span_id: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Span {
+    pub trace_id: String,
+    pub span_id: String,
+    pub parent_id: String,
+    pub name: String,
+    pub kind: i32,
+    pub start: i64,
+    pub duration: i64,
+    pub error: bool,
+    pub message: String,
+    pub attrs: Attrs,
+    pub events: Vec<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +139,36 @@ pub fn logs(req: ExportLogsServiceRequest, now: i64) -> Vec<(Attrs, Vec<Log>)> {
             });
         }
         out.push((resource(rl.resource), rows));
+    }
+    out
+}
+
+pub fn spans(req: ExportTraceServiceRequest) -> Vec<(Attrs, Vec<Span>)> {
+    let mut out = Vec::new();
+    for rs in req.resource_spans {
+        let mut rows = Vec::new();
+        for s in rs.scope_spans.into_iter().flat_map(|s| s.spans) {
+            let status = s.status.unwrap_or_default();
+            let start = s.start_time_unix_nano as i64;
+            rows.push(Span {
+                trace_id: hex(&s.trace_id),
+                span_id: hex(&s.span_id),
+                parent_id: hex(&s.parent_span_id),
+                name: s.name,
+                kind: s.kind,
+                start,
+                duration: (s.end_time_unix_nano as i64 - start).max(0),
+                error: status.code == StatusCode::Error as i32,
+                message: status.message,
+                attrs: attrs(s.attributes),
+                events: s
+                    .events
+                    .into_iter()
+                    .map(|e| json!({ "ts": e.time_unix_nano.to_string(), "name": e.name, "attrs": attrs(e.attributes) }))
+                    .collect(),
+            });
+        }
+        out.push((resource(rs.resource), rows));
     }
     out
 }

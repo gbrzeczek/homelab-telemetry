@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 
 use crate::{
     config::Config,
-    otlp::{Attrs, Kind, Log, Metric, Point, text},
+    otlp::{Attrs, Kind, Log, Metric, Point, Span, text},
 };
 
 pub const RAW_SECONDS: i64 = 3 * 86_400;
@@ -34,6 +34,7 @@ pub fn now_ns() -> i64 {
 pub enum Batch {
     Logs(Vec<(Attrs, Vec<Log>)>),
     Metrics(Vec<(Attrs, Vec<Metric>)>),
+    Spans(Vec<(Attrs, Vec<Span>)>),
 }
 
 type Job = Box<dyn FnOnce(&mut Writer) + Send>;
@@ -158,6 +159,7 @@ impl Writer {
         match batch {
             Batch::Logs(list) => self.cache.logs(&tx, &self.cfg, list)?,
             Batch::Metrics(list) => self.cache.metrics(&tx, &self.cfg, list)?,
+            Batch::Spans(list) => self.cache.spans(&tx, &self.cfg, list)?,
         }
         tx.commit()?;
         Ok(())
@@ -207,7 +209,8 @@ impl Writer {
     /// Returns whether there is more to do.
     pub fn clean_up(&mut self, now: i64) -> Result<bool> {
         const STEP: i64 = 5_000;
-        let mut more = self.delete_logs((now - self.cfg.logs_days * 86_400) * NS, STEP)? == STEP as usize;
+        let mut more = self.delete_oldest("logs", "ts", (now - self.cfg.logs_days * 86_400) * NS, STEP)? == STEP as usize;
+        more |= self.delete_oldest("spans", "start", (now - self.cfg.traces_days * 86_400) * NS, STEP)? == STEP as usize;
 
         let tx = self.db.transaction()?;
         for (table, keep) in [("points", RAW_SECONDS), ("points_5m", FINE_SECONDS), ("points_1h", self.cfg.metrics_days * 86_400)] {
@@ -221,15 +224,16 @@ impl Writer {
         tx.commit()?;
 
         if self.size()? > self.cfg.max_bytes {
-            // Logs are by far the largest; the oldest go first.
-            more |= self.delete_logs(i64::MAX, STEP)? > 0;
+            // Logs and traces are by far the largest. The same share of both goes, oldest first.
+            more |= self.delete_oldest("logs", "ts", i64::MAX, STEP)? + self.delete_oldest("spans", "start", i64::MAX, STEP)? > 0;
         }
         self.db.execute_batch("PRAGMA incremental_vacuum(2000)")?;
         Ok(more)
     }
 
-    fn delete_logs(&mut self, before: i64, limit: i64) -> Result<usize> {
-        Ok(self.db.execute("DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE ts < ? ORDER BY ts LIMIT ?)", [before, limit])?)
+    fn delete_oldest(&mut self, table: &str, time: &str, before: i64, limit: i64) -> Result<usize> {
+        let sql = format!("DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE {time} < ? ORDER BY {time} LIMIT ?)");
+        Ok(self.db.execute(&sql, [before, limit])?)
     }
 
     /// Bytes in use, without pages that are free again.
@@ -323,6 +327,47 @@ impl Cache {
                     attrs,
                     log.trace_id,
                     log.span_id
+                ])?;
+            }
+        }
+        Ok(())
+    }
+
+    // --- traces --------------------------------------------------------------------------
+
+    fn spans(&mut self, tx: &Transaction, cfg: &Config, list: Vec<(Attrs, Vec<Span>)>) -> Result<()> {
+        const SERVER: i32 = 2;
+        const CONSUMER: i32 = 5;
+        let oldest = (now() - cfg.traces_days * 86_400) * NS;
+        for (attrs, spans) in list {
+            let (resource, owner) = self.source(tx, cfg, &attrs)?;
+            // A repeated delivery changes nothing.
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO spans (trace_id, span_id, parent_id, app, service, resource, name, kind, start, duration, error, message, attrs, events, entry)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )?;
+            for s in spans {
+                if s.trace_id.is_empty() || s.span_id.is_empty() || s.start < oldest {
+                    continue;
+                }
+                let entry = s.parent_id.is_empty() || matches!(s.kind, SERVER | CONSUMER);
+                let events = if s.events.is_empty() { String::new() } else { json(&s.events) };
+                insert.execute(params![
+                    s.trace_id,
+                    s.span_id,
+                    s.parent_id,
+                    owner.app,
+                    owner.service,
+                    resource,
+                    s.name,
+                    s.kind,
+                    s.start,
+                    s.duration,
+                    s.error,
+                    s.message,
+                    json(&s.attrs),
+                    events,
+                    entry
                 ])?;
             }
         }

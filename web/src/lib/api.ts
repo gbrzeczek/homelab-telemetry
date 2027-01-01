@@ -85,7 +85,52 @@ export interface Detail {
   app: App
   uptime: { day: number | null; month: number | null }
   problems: { count: number; last: Entry }[]
+  /** Requests by name, last 24 hours; times in ms. */
+  operations: { name: string; count: number; errors: number; p50: number; p95: number }[]
+  /** Names of the metrics that the app has. */
+  metrics: string[]
   alerts: Alert[]
+}
+
+/** Where a request entered a service. */
+export interface Trace {
+  trace: string
+  span: string
+  app: string
+  service: string
+  name: string
+  start: number
+  ms: number
+  error: boolean
+  status: number | null
+  /** In the whole trace. */
+  spans: number
+  errors: number
+}
+
+export interface Span {
+  id: string
+  parent: string
+  app: string
+  service: string
+  name: string
+  kind: number
+  /** Nanoseconds, as a string. */
+  start: string
+  ms: number
+  error: boolean
+  message: string
+  attrs: Record<string, unknown>
+  events: { ts: string; name: string; attrs: Record<string, unknown> }[]
+  resource: Record<string, unknown>
+}
+
+export interface Metric {
+  name: string
+  kind: 'gauge' | 'counter' | 'histogram'
+  unit: string
+  apps: string[]
+  labels: string[]
 }
 
 export interface Volume {
@@ -136,6 +181,9 @@ export const api = {
   app: (id: string) => get<Detail>(`apps/${encodeURIComponent(id)}`),
   logs: (p: Params, signal?: AbortSignal) => get<{ entries: Entry[]; next: string | null; newest: number }>('logs', p, signal),
   volume: (p: Params, signal?: AbortSignal) => get<Volume>('logs/volume', p, signal),
+  traces: (p: Params, signal?: AbortSignal) => get<{ traces: Trace[]; next: string | null }>('traces', p, signal),
+  trace: (id: string) => get<{ trace: string; spans: Span[]; logs: Entry[] }>(`traces/${encodeURIComponent(id)}`),
+  metrics: () => get<Metric[]>('metrics'),
   chart: (p: Params, signal?: AbortSignal) => get<Chart>('metrics/query', p, signal),
   alerts: () => get<{ alerts: Alert[]; rules: { name: string; text: string }[]; notify: boolean }>('alerts'),
 }

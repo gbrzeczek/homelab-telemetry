@@ -14,6 +14,7 @@ mod status;
 mod store;
 #[cfg(test)]
 mod tests;
+mod traces;
 
 use std::{sync::Arc, time::Duration};
 

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     config::{self, Config},
-    otlp::{Attrs, Kind, Log, Metric, Point},
+    otlp::{Attrs, Kind, Log, Metric, Point, Span},
     store::{Batch, Store, now},
 };
 
@@ -209,6 +209,134 @@ fn log(service: &str, from: i64, seconds: i64, r: &mut Random) -> Log {
     Log { ts, severity, body: body.into(), attrs: attrs(fields), trace_id: String::new(), span_id: String::new() }
 }
 
+const BOUNDS: [f64; 10] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
+
+impl Random {
+    fn id(&mut self, digits: usize) -> String {
+        (0..digits).map(|_| char::from_digit((self.next() * 16.0) as u32, 16).unwrap_or('0')).collect()
+    }
+}
+
+/// Requests through the shop, which asks its database, the payment provider and the photos app;
+/// with what they log, and the metrics an SDK would send.
+fn requests(from: i64, seconds: i64, r: &mut Random) -> Vec<Batch> {
+    let routes = ["GET /api/orders", "GET /api/items", "POST /api/checkout", "GET /api/orders/{id}"];
+    let n = (seconds as f64 / 60.0 * wave(from, r) * 2.5 + r.next()) as i64;
+    let (mut shop, mut photos, mut logs) = (Vec::new(), Vec::new(), Vec::new());
+    let mut buckets = vec![0.0; BOUNDS.len() + 1];
+    let mut total = 0.0;
+    for _ in 0..n {
+        let route = *r.pick(&routes);
+        let trace = r.id(32);
+        let start = from * NS + (r.next() * seconds as f64 * NS as f64) as i64;
+        let ms = |v: f64| (v * 1e6) as i64;
+        let mut at = start + ms(0.4);
+        let root = r.id(16);
+        let (ids, x, y) = ([r.id(16), r.id(16), r.id(16)], r.next(), r.next());
+        let [first, second, third] = ids;
+        let mut child = |id: String, name: &str, kind: i32, took: f64, a: Value| {
+            let s = Span {
+                trace_id: trace.clone(),
+                span_id: id,
+                parent_id: root.clone(),
+                name: name.into(),
+                kind,
+                start: at,
+                duration: ms(took),
+                attrs: attrs(a),
+                ..Span::default()
+            };
+            at += ms(took + 0.3);
+            s
+        };
+        let mut spans = vec![child(
+            first,
+            "SELECT sessions",
+            3,
+            1.0 + 2.0 * x,
+            json!({ "db.system.name": "postgresql", "db.query.text": "SELECT user_id FROM sessions WHERE token = $1" }),
+        )];
+        let mut failed = false;
+        if route == "POST /api/checkout" {
+            failed = r.next() < 0.06;
+            let took = if failed { 3000.0 } else { 90.0 + 300.0 * r.next() };
+            let mut pay = child(second, "POST", 3, took, json!({ "server.address": "pay.example.com", "http.request.method": "POST" }));
+            if failed {
+                (pay.error, pay.message) = (true, "context deadline exceeded".into());
+                pay.events.push(json!({ "ts": (pay.start + pay.duration).to_string(), "name": "exception", "attrs": { "exception.message": "context deadline exceeded" } }));
+                logs.push(Log {
+                    ts: pay.start + pay.duration,
+                    severity: 17,
+                    body: "payment provider timed out".into(),
+                    attrs: attrs(json!({ "attempt": 1 })),
+                    trace_id: trace.clone(),
+                    span_id: pay.span_id.clone(),
+                });
+            }
+            spans.push(pay);
+        } else {
+            spans.push(child(second, "SELECT orders", 3, 2.0 + 30.0 * x * y, json!({ "db.system.name": "postgresql", "db.query.text": "SELECT * FROM orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50" })));
+        }
+        if route == "GET /api/items" {
+            let call = child(third, "GET", 3, 12.0 + 40.0 * y, json!({ "server.address": "photos", "http.request.method": "GET" }));
+            photos.push(Span {
+                trace_id: trace.clone(),
+                span_id: r.id(16),
+                parent_id: call.span_id.clone(),
+                name: "GET /thumbs".into(),
+                kind: 2,
+                start: call.start + ms(0.8),
+                duration: call.duration - ms(1.5),
+                attrs: attrs(json!({ "http.route": "/thumbs", "http.response.status_code": 200 })),
+                ..Span::default()
+            });
+            spans.push(call);
+        }
+        let end = at + ms(0.5);
+        let (method, path) = route.split_once(' ').unwrap_or(("GET", route));
+        shop.push(Span {
+            trace_id: trace.clone(),
+            span_id: root.clone(),
+            name: route.into(),
+            kind: 2,
+            start,
+            duration: end - start,
+            error: failed,
+            attrs: attrs(
+                json!({ "http.request.method": method, "http.route": path, "http.response.status_code": if failed { 502 } else { 200 } }),
+            ),
+            ..Span::default()
+        });
+        logs.push(Log {
+            ts: end,
+            severity: 9,
+            body: "request".into(),
+            attrs: attrs(json!({ "route": route, "ms": (end - start) / 1_000_000 })),
+            trace_id: trace,
+            span_id: root,
+        });
+        shop.append(&mut spans);
+        let s = (end - start) as f64 / 1e9;
+        total += s;
+        buckets[BOUNDS.iter().position(|b| s <= *b).unwrap_or(BOUNDS.len())] += 1.0;
+    }
+    let point = Point { ts: from * NS, count: n as f64, sum: total, buckets, ..Point::default() };
+    let metric = Metric {
+        name: "http.server.request.duration".into(),
+        unit: "s".into(),
+        kind: Kind::Histogram,
+        cumulative: false,
+        attrs: attrs(json!({ "http.request.method": "GET" })),
+        bounds: BOUNDS.to_vec(),
+        point,
+    };
+    vec![
+        Batch::Spans(vec![(sender("shop", "shop-api"), shop), (sender("photos", "photos"), photos)]),
+        Batch::Logs(vec![(sender("shop", "shop-api"), logs)]),
+        Batch::Metrics(vec![(sender("shop", "shop-api"), vec![metric])]),
+    ]
+}
+
 async fn write(store: &Store, batch: Batch) -> Result<()> {
     store.write(batch).await.map_err(|_| anyhow!("the store is busy"))?
 }
@@ -222,6 +350,9 @@ pub async fn start(store: Store) -> Result<()> {
         let step = if ts < end - 3600 { 120 } else { 30 };
         write(&store, Batch::Metrics(metrics(ts, &mut r))).await?;
         write(&store, Batch::Logs(logs(ts, step, &mut r))).await?;
+        for batch in requests(ts, step, &mut r) {
+            write(&store, batch).await?;
+        }
         ts += step;
     }
     tokio::spawn(async move {
@@ -232,6 +363,9 @@ pub async fn start(store: Store) -> Result<()> {
                 let _ = write(&store, Batch::Metrics(metrics(t, &mut r))).await;
             }
             let _ = write(&store, Batch::Logs(logs(t - 5, 20, &mut r))).await;
+            for batch in requests(t - 5, 20, &mut r) {
+                let _ = write(&store, batch).await;
+            }
         }
     });
     Ok(())

@@ -23,6 +23,7 @@ const GRACE: i64 = 90;
 pub const RULES: &[(&str, &str)] = &[
     ("App down", "A health check fails, or every container is gone, for 90 seconds"),
     ("Container", "One is unhealthy or missing for 90 seconds, restarted in the last 15 minutes, or near its memory limit for 5 minutes"),
+    ("Failing requests", "At least 10, and 5% of an app's requests, within 5 minutes"),
     ("Error logs", "Many error entries from one app within 5 minutes"),
     ("Certificate", "It expires soon"),
     ("Server", "Disk nearly full; memory high for 5 minutes; CPU busy for 10 minutes"),
@@ -116,6 +117,12 @@ pub fn evaluate(db: &Connection, cfg: &Config, now: i64) -> Result<Vec<Alert>> {
     while let Some(r) = rows.next()? {
         let (app, n): (String, i64) = (r.get(0)?, r.get(1)?);
         add(format!("errors:{app}"), &app, "warning", format!("{app} logs many errors"), format!("{n} in 5 minutes."));
+    }
+
+    for (app, n, failed) in crate::traces::failures(db, now - 300)? {
+        if failed >= 10 && failed * 20 >= n {
+            add(format!("requests:{app}"), &app, "warning", format!("{app} fails many requests"), format!("{failed} of {n} in 5 minutes."));
+        }
     }
 
     let host = status::host(db, now)?;

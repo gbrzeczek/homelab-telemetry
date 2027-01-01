@@ -14,9 +14,10 @@ use crate::{
     alerts,
     config::{Config, File},
     logs, metrics,
-    otlp::{Attrs, Kind, Log, Metric, Point},
+    otlp::{Attrs, Kind, Log, Metric, Point, Span},
     status::{self, State},
     store::{Batch, Writer, now},
+    traces,
 };
 
 const NS: i64 = 1_000_000_000;
@@ -198,6 +199,64 @@ fn histograms_give_percentiles() {
     let c = db.chart(json!({ "name": "latency", "agg": "p95", "from": t - 600, "points": 10 }));
     assert_eq!(c["lines"][0]["points"][0][1], 55.0, "{c}");
     assert!(metrics::query(&db.0.db, &serde_json::from_value(json!({ "name": "latency", "agg": "sum" })).unwrap(), now()).is_err());
+}
+
+fn span(id: &str, parent: &str, name: &str, kind: i32, start: i64, ms: i64) -> Span {
+    Span {
+        trace_id: "0af7651916cd43dd8448eb211c80319c".into(),
+        span_id: id.into(),
+        parent_id: parent.into(),
+        name: name.into(),
+        kind,
+        start,
+        duration: ms * 1_000_000,
+        attrs: attrs(json!({ "http.response.status_code": 200 })),
+        ..Span::default()
+    }
+}
+
+#[test]
+fn traces() {
+    let (mut db, t) = (open(), now() * NS);
+    let spans = || {
+        let mut failed = span("c", "b", "GET /thumb", 2, t + 2, 20);
+        failed.error = true;
+        vec![
+            (
+                attrs(json!({ "service.name": "shop-api" })),
+                vec![span("a", "", "GET /orders", 2, t, 50), span("b", "a", "GET", 3, t + 1, 30)],
+            ),
+            (attrs(json!({ "service.name": "photos" })), vec![failed]),
+        ]
+    };
+    db.0.write(Batch::Spans(spans())).unwrap();
+    // The Collector may deliver twice.
+    db.0.write(Batch::Spans(spans())).unwrap();
+    let mut entry = log(now(), 9, "inside", json!({}));
+    entry.trace_id = "0af7651916cd43dd8448eb211c80319c".into();
+    db.logs(json!({ "service.name": "shop-api" }), vec![entry]);
+
+    let find = |f: Value| {
+        let found = traces::search(&db.0.db, &serde_json::from_value(f).unwrap()).unwrap();
+        found["traces"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    // Where requests enter a service, not every step.
+    assert_eq!(find(json!({})), ["GET /thumb", "GET /orders"]);
+    assert_eq!(find(json!({ "sort": "slow" })), ["GET /orders", "GET /thumb"]);
+    assert_eq!(find(json!({ "app": "shop" })), ["GET /orders"]);
+    assert_eq!(find(json!({ "errors": true })), ["GET /thumb"]);
+    assert_eq!(find(json!({ "min_ms": 40 })), ["GET /orders"]);
+    assert_eq!(find(json!({ "q": "ORD http.response.status_code=200" })), ["GET /orders"]);
+    assert_eq!(find(json!({ "q": "http.response.status_code=500" })).len(), 0);
+
+    let one = traces::one(&db.0.db, "0af7651916cd43dd8448eb211c80319c").unwrap();
+    assert_eq!((one["spans"].as_array().unwrap().len(), one["logs"][0]["body"].as_str()), (3, Some("inside")));
+    assert!(traces::one(&db.0.db, "").is_err());
+    let ops = traces::operations(&db.0.db, "shop", now() - 60).unwrap();
+    assert_eq!((ops.len(), ops[0].count, ops[0].p95), (1, 1, 50.0));
+    let mut failures = traces::failures(&db.0.db, now() - 60).unwrap();
+    failures.sort();
+    assert_eq!(failures, [("photos".to_owned(), 1, 1), ("shop".to_owned(), 1, 0)]);
 }
 
 fn check(t: i64, code: i64) -> Vec<Metric> {

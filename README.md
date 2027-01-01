@@ -1,6 +1,6 @@
 # homelab-telemetry
 
-Logs, metrics, health checks and alerts for the apps on one server, in one small program. Apps
+Logs, traces, metrics, health checks and alerts for the apps on one server, in one small program. Apps
 send standard [OpenTelemetry](https://opentelemetry.io/); everything is stored in SQLite and shown
 in a web UI.
 
@@ -9,7 +9,7 @@ language and no clustering. Because only OTLP goes in, any other OpenTelemetry b
 place without a change to the apps.
 
 ```text
-apps ── logs, metrics ─────────┐
+apps ── logs, traces, metrics ─┐
 container and server metrics ──┼─▶ OpenTelemetry Collector ─▶ homelab-telemetry ─▶ UI, ntfy
 HTTP health checks ────────────┘        (collector/)           (SQLite)
 ```
@@ -51,6 +51,10 @@ environment:
 `service.name` decides which app the data belongs to: the app with that `id`, or that lists it in
 `services`.
 
+Use the SDK's logging bridge too (for example `otelslog` in Go): entries then carry their trace, and
+the UI shows them together. With a server span per request, the app's page lists its operations
+with their failures and response times, and `http.server.request.duration` fills its charts.
+
 ## Configuration
 
 `TELEMETRY_CONFIG` names a JSON file with the apps (see [`example/apps.json`](example/apps.json)):
@@ -75,8 +79,9 @@ environment:
 | `NTFY_URL`, `NTFY_TOKEN` | – | [ntfy](https://ntfy.sh) topic for alerts; off when empty |
 | `HEARTBEAT_URL` | – | Called every minute while telemetry arrives, for example a healthchecks.io check. It is the only way to hear about a server that is off |
 | `RETENTION_LOGS_DAYS` | `30` | |
+| `RETENTION_TRACES_DAYS` | `7` | |
 | `RETENTION_METRICS_DAYS` | `365` | As 5-minute values after 3 days, hourly after 30 |
-| `MAX_DB_GB` | `10` | Above this, the oldest logs go first |
+| `MAX_DB_GB` | `10` | Above this, the oldest logs and traces go first |
 | `ALERT_DISK_PERCENT`, `ALERT_MEMORY_PERCENT`, `ALERT_CPU_PERCENT` | `85`, `90`, `90` | The server |
 | `ALERT_CONTAINER_MEMORY_PERCENT` | `90` | Of the container's limit |
 | `ALERT_CERT_DAYS` | `14` | |
@@ -102,6 +107,6 @@ cargo fmt && cargo clippy --all-targets && cargo test
 | `src/otlp.rs` | OTLP messages to rows |
 | `src/store.rs` | Writing: who sent it, counters to increases, summaries, clean-up |
 | `src/schema.rs` | The tables. Changes are new entries in `MIGRATIONS` |
-| `src/metrics.rs`, `src/logs.rs` | Queries |
+| `src/logs.rs`, `src/traces.rs`, `src/metrics.rs` | Queries |
 | `src/status.rs`, `src/alerts.rs` | The state of every app, and the alert rules |
 | `src/api.rs` | HTTP |

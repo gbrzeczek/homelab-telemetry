@@ -165,7 +165,9 @@ const field = 'border-input bg-background dark:bg-input/30 focus-visible:ring-ri
     <p v-if="error" class="text-bad px-3 py-3 md:px-5">{{ error }}</p>
     <p v-else-if="!entries.length && !loading" class="text-muted-foreground px-3 py-3 md:px-5">Nothing matches in this time range.</p>
     <ul :class="loading && 'opacity-60'">
-      <LogRow v-for="e in entries" :key="e.id" :entry="e" :open="opened.has(e.id)" :show-app="!app" :show-date="bounds.to - bounds.from > 86_400" @toggle="toggle(e.id)" @filter="add" />
+      <LogRow v-for="e in entries" :key="e.id" :entry="e" :open="opened.has(e.id)" :show-app="!app" :show-date="bounds.to - bounds.from > 86_400" @toggle="toggle(e.id)" @filter="add">
+        <RouterLink v-if="e.trace" :to="{ name: 'trace', params: { trace: e.trace } }" class="text-primary dark:text-ring w-fit font-medium hover:underline">Open the trace</RouterLink>
+      </LogRow>
     </ul>
     <div v-if="next" class="px-3 py-4 md:px-5"><Button variant="outline" size="sm" @click="older">Show older</Button></div>
   </div>

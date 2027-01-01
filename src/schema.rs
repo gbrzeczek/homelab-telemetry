@@ -7,7 +7,8 @@ use rusqlite::{
 };
 use std::path::Path;
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
 -- Times are nanoseconds in logs, as in OTLP, and seconds everywhere else.
 
 -- Who sent logs: one run of an app, with everything it says about itself.
@@ -107,7 +108,32 @@ CREATE TABLE alerts (
 );
 CREATE UNIQUE INDEX alerts_active ON alerts (key) WHERE resolved IS NULL;
 CREATE INDEX alerts_started ON alerts (started);
-"];
+",
+    "
+CREATE TABLE spans (
+  id INTEGER PRIMARY KEY,
+  trace_id TEXT NOT NULL,
+  span_id TEXT NOT NULL,
+  parent_id TEXT NOT NULL,      -- '' at the top of a trace
+  app TEXT NOT NULL,
+  service TEXT NOT NULL,
+  resource INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  kind INTEGER NOT NULL,        -- as in OTLP: 2 server, 3 client, 4 producer, 5 consumer
+  start INTEGER NOT NULL,       -- nanoseconds
+  duration INTEGER NOT NULL,    -- nanoseconds
+  error INTEGER NOT NULL,
+  message TEXT NOT NULL,
+  attrs TEXT NOT NULL,
+  events TEXT NOT NULL,         -- JSON: [{ts, name, attrs}], or ''
+  entry INTEGER NOT NULL,       -- where a request enters a service; what lists show
+  UNIQUE (trace_id, span_id)
+);
+CREATE INDEX spans_start ON spans (start);
+CREATE INDEX spans_entry ON spans (start) WHERE entry;
+CREATE INDEX spans_entry_app ON spans (app, start) WHERE entry;
+",
+];
 
 /// Adds up histogram buckets, stored as JSON arrays. Rows with other bounds are left out.
 struct AddBuckets;

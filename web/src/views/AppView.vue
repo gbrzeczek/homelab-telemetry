@@ -8,7 +8,7 @@ import RangePicker from '@/components/RangePicker.vue'
 import StateIcon from '@/components/StateIcon.vue'
 import { Button } from '@/components/ui/button'
 import { api, type Detail } from '@/lib/api'
-import { ago, duration, ms, percent, plural, seconds, size, version } from '@/lib/format'
+import { ago, count, duration, ms, percent, plural, seconds, size, version } from '@/lib/format'
 import { useRange } from '@/lib/range'
 import { message, now, overview } from '@/lib/store'
 
@@ -95,6 +95,25 @@ const hour = (t: number) => ({ from: Math.floor(t - 300), to: Math.ceil(t + 60) 
         </table>
       </section>
 
+      <section v-if="data.operations.length" aria-labelledby="requests" class="overflow-x-auto pt-6">
+        <h2 id="requests" class="px-3 pb-2 font-medium md:px-5">Requests, last 24 hours</h2>
+        <table class="w-full text-right whitespace-nowrap tabular-nums">
+          <thead class="text-muted-foreground bg-sidebar border-y text-[11.5px]">
+            <tr class="h-8 *:px-3 *:font-normal md:*:first:pl-5 md:*:last:pr-5">
+              <th class="text-left">Operation</th><th>Requests</th><th>Failed</th><th>Typical</th><th>Slowest 5%</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="o in data.operations" :key="o.name" class="hover:bg-accent/60 relative h-9 border-b *:px-3 md:*:first:pl-5 md:*:last:pr-5">
+              <td class="text-left"><RouterLink :to="{ name: 'traces', query: { app: id, name: o.name } }" class="font-mono text-[11.5px] outline-none after:absolute after:inset-0">{{ o.name }}</RouterLink></td>
+              <td>{{ count(o.count) }}</td>
+              <td :class="o.errors ? 'text-bad' : 'text-muted-foreground'">{{ o.errors ? `${count(o.errors)} (${percent((o.errors / o.count) * 100)})` : 0 }}</td>
+              <td>{{ ms(o.p50) }}</td><td>{{ ms(o.p95) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
       <section class="pt-6">
         <h2 class="px-3 pb-2 font-medium md:px-5">Warnings and errors, last 24 hours</h2>
         <ul v-if="data.problems.length" class="border-t">
@@ -110,6 +129,10 @@ const hour = (t: number) => ({ from: Math.floor(t - 300), to: Math.ceil(t + 60) 
       </section>
 
       <section class="grid gap-x-8 gap-y-6 px-3 py-8 md:px-5 xl:grid-cols-2">
+        <template v-if="data.metrics.includes('http.server.request.duration')">
+          <MetricChart title="Requests per minute" :query="{ name: 'http.server.request.duration', app: id, agg: 'rate' }" unit="1" :scale="60" v-bind="bounds" @zoom="zoom" />
+          <MetricChart title="Response time, slowest 5%" :query="{ name: 'http.server.request.duration', app: id, agg: 'p95' }" v-bind="bounds" @zoom="zoom" />
+        </template>
         <MetricChart v-if="app.containers.length" title="CPU" :query="{ name: 'container.cpu.percent', app: id, by: 'service' }" unit="%" v-bind="bounds" @zoom="zoom" />
         <MetricChart v-if="app.containers.length" title="Memory" :query="{ name: 'container.memory.usage.total', app: id, by: 'service' }" unit="By" v-bind="bounds" @zoom="zoom" />
         <MetricChart v-if="app.checks.length" title="Health check response" :query="{ name: 'check.duration', app: id, by: 'url' }" v-bind="bounds" @zoom="zoom" />

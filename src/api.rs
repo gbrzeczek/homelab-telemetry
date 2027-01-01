@@ -11,7 +11,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use opentelemetry_proto::tonic::collector::{logs::v1::ExportLogsServiceRequest, metrics::v1::ExportMetricsServiceRequest};
+use opentelemetry_proto::tonic::collector::{
+    logs::v1::ExportLogsServiceRequest, metrics::v1::ExportMetricsServiceRequest, trace::v1::ExportTraceServiceRequest,
+};
 use prost::Message;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -25,6 +27,7 @@ use crate::{
     reader::Reader,
     status,
     store::{Batch, Store, now, now_ns},
+    traces,
 };
 
 #[derive(Clone)]
@@ -64,6 +67,10 @@ pub fn ingest(store: Store) -> Router {
             post(|s: State<Store>, h: HeaderMap, b: Bytes| {
                 receive(s, h, b, |r: ExportMetricsServiceRequest| Batch::Metrics(otlp::metrics(r)))
             }),
+        )
+        .route(
+            "/v1/traces",
+            post(|s: State<Store>, h: HeaderMap, b: Bytes| receive(s, h, b, |r: ExportTraceServiceRequest| Batch::Spans(otlp::spans(r)))),
         )
         .layer(DefaultBodyLimit::max(32 << 20))
         .layer(RequestDecompressionLayer::new())
@@ -106,6 +113,9 @@ pub fn ui(app: App) -> Router {
         .route("/api/apps/{id}", get(app_page))
         .route("/api/logs", get(log_search))
         .route("/api/logs/volume", get(log_volume))
+        .route("/api/traces", get(trace_list))
+        .route("/api/traces/{id}", get(trace_page))
+        .route("/api/metrics", get(metric_catalog))
         .route("/api/metrics/query", get(metric_query))
         .route("/api/alerts", get(alert_list))
         .route("/api/{*rest}", get(async || StatusCode::NOT_FOUND))
@@ -183,6 +193,8 @@ async fn app_page(State(app): State<App>, Path(id): Path<String>) -> Answer {
             "app": found,
             "uptime": uptime,
             "problems": logs::problems(db, &id, now - 86_400)?,
+            "operations": traces::operations(db, &id, now - 86_400)?,
+            "metrics": metrics::names(db, &id)?,
             "alerts": alerts::list(db, Some(&id), 10)?,
         }))
     });
@@ -195,6 +207,18 @@ async fn log_search(State(app): State<App>, Query(f): Query<logs::Filter>) -> An
 
 async fn log_volume(State(app): State<App>, Query(f): Query<logs::Filter>) -> Answer {
     Ok(Json(app.reader.run(move |db| logs::volume(db, &f, now())).await?))
+}
+
+async fn trace_list(State(app): State<App>, Query(f): Query<traces::Filter>) -> Answer {
+    Ok(Json(app.reader.run(move |db| traces::search(db, &f)).await?))
+}
+
+async fn trace_page(State(app): State<App>, Path(id): Path<String>) -> Answer {
+    Ok(Json(app.reader.run(move |db| traces::one(db, &id)).await?))
+}
+
+async fn metric_catalog(State(app): State<App>) -> Answer {
+    Ok(Json(app.reader.run(metrics::catalog).await?))
 }
 
 async fn metric_query(State(app): State<App>, Query(q): Query<metrics::Query>) -> Answer {

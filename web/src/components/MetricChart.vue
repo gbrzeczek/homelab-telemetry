@@ -45,7 +45,7 @@ watch(
 const format = computed(() => {
   const unit = props.unit ?? chart.value?.unit ?? ''
   const rate = chart.value?.agg === 'rate'
-  return withUnit(rate ? (unit === 'By' ? 'By/s' : '1/s') : unit)
+  return withUnit(rate && unit === 'By' ? 'By/s' : rate && props.unit === undefined ? '1/s' : unit)
 })
 const lines = computed<Line[]>(() => {
   const k = props.scale ?? 1

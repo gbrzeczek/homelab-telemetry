@@ -60,6 +60,7 @@ pub struct Config {
     /// UI and API. No login of its own: put it behind a proxy that has one.
     pub ui_addr: String,
     pub logs_days: i64,
+    pub traces_days: i64,
     pub metrics_days: i64,
     pub max_bytes: i64,
     pub ntfy_url: Option<String>,
@@ -97,6 +98,7 @@ impl Config {
             ingest_addr: var("INGEST_ADDR").unwrap_or_else(|| "0.0.0.0:4318".into()),
             ui_addr: var("UI_ADDR").unwrap_or_else(|| "0.0.0.0:8080".into()),
             logs_days: parse("RETENTION_LOGS_DAYS", 30)?,
+            traces_days: parse("RETENTION_TRACES_DAYS", 7)?,
             metrics_days: parse("RETENTION_METRICS_DAYS", 365)?,
             max_bytes: (parse("MAX_DB_GB", 10.0)? * (1u64 << 30) as f64) as i64,
             ntfy_url: var("NTFY_URL"),

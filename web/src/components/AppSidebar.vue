@@ -27,7 +27,7 @@ const item = 'flex h-7 items-center gap-2 rounded-md px-2 text-muted-foreground 
         <button type="button" :class="item" @click="emit('search')">
           <Search class="size-4" /> Search <Kbd class="ml-auto">⌘K</Kbd>
         </button>
-        <RouterLink v-for="p in pages" :key="p.to" :to="p.to" :class="item" exact-active-class="bg-accent text-foreground!">
+        <RouterLink v-for="p in pages" :key="p.to" :to="p.to" :class="[item, $route.path === p.to || (p.to !== '/' && $route.path.startsWith(`${p.to}/`)) ? 'bg-accent text-foreground!' : '']">
           <component :is="p.icon" class="size-4" /> {{ p.name }}
           <span v-if="p.to === '/alerts' && active.length" class="bg-bad-mark/12 text-bad ml-auto rounded px-1.5 text-[11px] font-medium tabular-nums">{{ active.length }}</span>
         </RouterLink>
