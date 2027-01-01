@@ -1,0 +1,8 @@
+# The health checks. Each URL must also be listed under its app in apps.json.
+receivers:
+  http_check:
+    collection_interval: 30s
+    metrics:
+      httpcheck.tls.cert_remaining: { enabled: true }
+    targets:
+      - { endpoint: http://telemetry:8080/health, timeout: 10s }

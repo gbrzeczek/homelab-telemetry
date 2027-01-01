@@ -1,0 +1,12 @@
+{
+  "apps": [
+    {
+      "id": "telemetry",
+      "name": "Telemetry",
+      "host": "monitor.example.com",
+      "projects": ["telemetry-example"],
+      "checks": ["http://telemetry:8080/health"]
+    }
+  ],
+  "ignore_containers": ["sandbox_*"]
+}

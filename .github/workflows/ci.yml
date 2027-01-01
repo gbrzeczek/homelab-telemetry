@@ -1,0 +1,62 @@
+name: CI
+
+# Tests, then builds both images: pushed to GHCR from main, tagged with the commit.
+
+on:
+  push: { branches: [main] }
+  pull_request:
+
+permissions: { contents: read }
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: UI (types, tests)
+        working-directory: web
+        run: npm ci --no-audit --no-fund && npm run check && npm test
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-
+      - name: Backend (format, lints, tests)
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Collector config
+        run: |
+          docker build -q -t collector collector
+          docker run --rm -v /proc:/hostfs/proc:ro -v "$PWD/example/checks.yaml:/etc/otelcol/checks.yaml:ro" collector \
+            validate --config /etc/otelcol/config.yaml --config /etc/otelcol/checks.yaml
+
+  backend:
+    needs: test
+    uses: gbrzeczek/homelab-actions/.github/workflows/build.yml@v1
+    permissions: { contents: read, packages: write }
+    with:
+      image: homelab-telemetry
+      push: ${{ github.event_name == 'push' }}
+
+  collector:
+    needs: test
+    uses: gbrzeczek/homelab-actions/.github/workflows/build.yml@v1
+    permissions: { contents: read, packages: write }
+    with:
+      image: homelab-telemetry-collector
+      context: collector
+      push: ${{ github.event_name == 'push' }}
