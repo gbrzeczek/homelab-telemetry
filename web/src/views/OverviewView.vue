@@ -6,9 +6,9 @@ import PageHeader from '@/components/PageHeader.vue'
 import RangePicker from '@/components/RangePicker.vue'
 import StateIcon from '@/components/StateIcon.vue'
 import type { App } from '@/lib/api'
-import { count, ms, percent, size } from '@/lib/format'
+import { ago, count, ms, percent, shortTag, size } from '@/lib/format'
 import { useRange } from '@/lib/range'
-import { active, apps, others, overview } from '@/lib/store'
+import { active, appName, apps, now, others, overview } from '@/lib/store'
 
 const { name, bounds, pick, zoom } = useRange()
 const down = computed(() => apps.value.filter((a) => a.state === 'down').length)
@@ -73,6 +73,16 @@ const grid = 'grid grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3
           <span :class="cell">{{ total(a, 'cpu') != null ? percent(total(a, 'cpu')!) : '' }}</span>
           <span :class="cell">{{ total(a, 'memory') != null ? size(total(a, 'memory')!) : '' }}</span>
           <span class="text-right tabular-nums" :class="a.errors ? '' : 'text-muted-foreground hidden lg:block'">{{ count(a.errors) }}<span class="text-muted-foreground lg:hidden"> errors</span></span>
+        </li>
+      </ul>
+    </section>
+
+    <section v-if="overview.deploys.length" class="px-3 pb-7 md:px-5">
+      <h2 class="mb-1.5 font-medium">Latest deploys</h2>
+      <ul class="flex flex-wrap gap-x-8 gap-y-1">
+        <li v-for="d in overview.deploys" :key="d.app + d.time">
+          <RouterLink :to="{ name: 'app', params: { id: d.app } }" class="hover:underline">{{ appName(d.app) }}</RouterLink>
+          {{ ' ' }}<span class="text-muted-foreground"><span class="font-mono text-[11.5px]">{{ shortTag(d.to) }}</span>, {{ ago(d.time, now) }}</span>
         </li>
       </ul>
     </section>

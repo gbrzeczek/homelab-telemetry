@@ -5,9 +5,12 @@ mod alerts;
 mod api;
 mod config;
 mod demo;
+mod deploys;
 mod logs;
+mod mcp;
 mod metrics;
 mod otlp;
+mod ports;
 mod reader;
 mod schema;
 mod status;
@@ -15,6 +18,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod traces;
+mod traffic;
 
 use std::{sync::Arc, time::Duration};
 
@@ -52,12 +56,17 @@ async fn serve(demo: bool) -> Result<()> {
     if demo {
         demo::start(store.clone()).await?;
     }
-    let jobs = [tokio::spawn(housekeeping(store.clone())), tokio::spawn(alerts::run(cfg.clone(), reader.clone(), store.clone()))];
+    let versions = deploys::Versions::default();
+    let jobs = [
+        tokio::spawn(deploys::watch(cfg.clone(), reader.clone(), versions.clone())),
+        tokio::spawn(housekeeping(store.clone())),
+        tokio::spawn(alerts::run(cfg.clone(), reader.clone(), store.clone())),
+    ];
 
     let bind = async |addr: &str| tokio::net::TcpListener::bind(addr).await.with_context(|| format!("listen on {addr}"));
     let (ingest, ui) = (bind(&cfg.ingest_addr).await?, bind(&cfg.ui_addr).await?);
     println!("OTLP on {}, UI on {}", cfg.ingest_addr, cfg.ui_addr);
-    let app = api::App { cfg: cfg.clone(), reader };
+    let app = api::App { cfg: cfg.clone(), reader, versions };
     let serve = async {
         tokio::try_join!(
             axum::serve(ingest, api::ingest(store)).with_graceful_shutdown(stop()),

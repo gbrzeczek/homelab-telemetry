@@ -20,8 +20,10 @@ const props = withDefaults(
     /** The scale counts in 1024s, so that its marks are round numbers of KB or MB. */
     bytes?: boolean
     height?: number
+    /** Moments to point out, such as deploys. */
+    marks?: { time: number; text: string }[]
   }>(),
-  { height: 150, max: undefined },
+  { height: 150, max: undefined, marks: () => [] },
 )
 const emit = defineEmits<{ zoom: [from: number, to: number] }>()
 
@@ -92,12 +94,14 @@ function onKey(e: KeyboardEvent) {
   const i = hover.value === undefined ? times.value.length : times.value.indexOf(hover.value)
   hover.value = times.value[Math.min(Math.max(i + by, 0), times.value.length - 1)]
 }
+const shownMarks = computed(() => props.marks.filter((m) => m.time > props.from && m.time < props.to))
 const reading = computed(() => {
   const t = hover.value
   if (t === undefined) return
   const rows = props.lines.map((l, i) => ({ label: l.label || props.label, color: color(i), v: l.points.find((p) => p[0] === t)?.[1] }))
   const time = `${props.to - props.from > 86_400 ? `${date(t)}, ` : ''}${props.step < 60 ? clockSeconds(t) : clock(t)}`
-  return { x: x(Math.max(t, props.from)), time, rows: rows.filter((r) => r.v !== undefined) as { label: string; color: string; v: number }[] }
+  const mark = shownMarks.value.find((m) => Math.abs(x(m.time) - x(t)) < 6)?.text
+  return { mark, x: x(Math.max(t, props.from)), time, rows: rows.filter((r) => r.v !== undefined) as { label: string; color: string; v: number }[] }
 })
 </script>
 
@@ -115,6 +119,7 @@ const reading = computed(() => {
           <text :x="pad.left - 8" :y="y(top * f) + 3.5" text-anchor="end" class="fill-muted-foreground text-[10.5px] tabular-nums">{{ format(top * f) }}</text>
         </g>
         <text v-for="t in ticks" :key="t.t" :x="x(t.t)" :y="height - 4" :text-anchor="t.anchor" class="fill-muted-foreground text-[10.5px] tabular-nums">{{ t.text }}</text>
+        <line v-for="m in shownMarks" :key="m.time" :x1="x(m.time)" :x2="x(m.time)" :y1="pad.top" :y2="pad.top + innerH" stroke="var(--muted-foreground)" stroke-dasharray="2 3"><title>{{ m.text }}</title></line>
         <path v-if="lines.length === 1" :d="area(lines[0]!.points)" :fill="color(0)" opacity="0.1" />
         <path v-for="(l, i) in lines" :key="l.label" :d="path(l.points)" fill="none" :stroke="color(i)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
         <rect v-if="drag !== undefined && hover" :x="Math.min(x(drag), x(hover))" :width="Math.abs(x(hover) - x(drag))" :y="pad.top" :height="innerH" fill="var(--ring)" opacity="0.15" />
@@ -130,6 +135,7 @@ const reading = computed(() => {
         :style="reading.x > w / 2 ? { right: `${w - reading.x + 10}px` } : { left: `${reading.x + 10}px` }"
       >
         <p class="text-muted-foreground tabular-nums">{{ reading.time }}</p>
+        <p v-if="reading.mark">{{ reading.mark }}</p>
         <p v-for="r in reading.rows" :key="r.label" class="flex items-center gap-2 whitespace-nowrap">
           <span class="h-0.5 w-2.5 rounded-full" :style="{ background: r.color }" />
           <span class="text-muted-foreground max-w-56 truncate">{{ r.label }}</span><span class="ml-auto pl-3 font-medium tabular-nums">{{ format(r.v) }}</span>

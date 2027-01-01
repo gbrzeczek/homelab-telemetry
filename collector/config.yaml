@@ -62,6 +62,15 @@ processors:
     check_interval: 1s
     limit_mib: 200
     spike_limit_mib: 50
+  # Query strings can hold search terms and tokens; they are not stored.
+  attributes/private:
+    actions:
+      - { key: url.query, action: delete }
+      - { key: http.target, action: delete }
+  transform/private:
+    trace_statements:
+      - replace_pattern(span.attributes["url.full"], "[?#].*", "") where span.attributes["url.full"] != nil
+      - replace_pattern(span.attributes["http.url"], "[?#].*", "") where span.attributes["http.url"] != nil
   # One CPU number for the host instead of one per core and state.
   metrics_transform:
     transforms:
@@ -107,7 +116,7 @@ service:
       exporters: [otlp_http]
     traces:
       receivers: [otlp]
-      processors: [memory_limiter]
+      processors: [memory_limiter, attributes/private, transform/private]
       exporters: [otlp_http]
     metrics:
       receivers: [otlp, docker_stats, host_metrics, http_check]

@@ -8,8 +8,11 @@ services:
     restart: unless-stopped
     environment:
       TELEMETRY_CONFIG: /etc/telemetry/apps.json
+      HOST_PROC: /host/proc
     volumes:
       - ./apps.json:/etc/telemetry/apps.json:ro
+      # For the list of open ports.
+      - /proc:/host/proc:ro
       - data:/data
     # No login of its own: on a server, put it behind a proxy with one, not on a port.
     ports: ["127.0.0.1:8080:8080"]

@@ -1,6 +1,6 @@
 //! Alert rules, and the notifications about them.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -11,9 +11,11 @@ use crate::{
     config::Config,
     metrics::{growth, lowest},
     otlp::text,
+    ports::{self, Reach},
     reader::Reader,
     status::{self, FRESH, State},
     store::{Store, now},
+    traffic,
 };
 
 /// A failed check or container counts after this long; deploys take less.
@@ -25,6 +27,11 @@ pub const RULES: &[(&str, &str)] = &[
     ("Container", "One is unhealthy or missing for 90 seconds, restarted in the last 15 minutes, or near its memory limit for 5 minutes"),
     ("Failing requests", "At least 10, and 5% of an app's requests, within 5 minutes"),
     ("Error logs", "Many error entries from one app within 5 minutes"),
+    (
+        "Suspicious client",
+        "A device on the tailnet or the local network floods an app or looks for weak spots. The internet does that all day, so it is only listed",
+    ),
+    ("Open port", "One can be reached from the local network and is not in expected_ports"),
     ("Certificate", "It expires soon"),
     ("Server", "Disk nearly full; memory high for 5 minutes; CPU busy for 10 minutes"),
     ("No telemetry", "The Collector has sent nothing for 3 minutes"),
@@ -125,6 +132,27 @@ pub fn evaluate(db: &Connection, cfg: &Config, now: i64) -> Result<Vec<Alert>> {
         }
     }
 
+    for c in traffic::summary(db, cfg, now - 900, now)?.clients.iter().filter(|c| c.private && !c.flags.is_empty()) {
+        add(
+            format!("client:{}", c.address),
+            "host",
+            "warning",
+            format!("Suspicious requests from {}", c.address),
+            format!("{}.", c.flags.join("; ")),
+        );
+    }
+    for p in cfg.host_proc.as_deref().map(ports::read).unwrap_or_default() {
+        if matches!(p.reach, Reach::All | Reach::Lan) && !cfg.file.expected_ports.contains(&p.port) {
+            add(
+                format!("port:{}", p.port),
+                "host",
+                "warning",
+                format!("Port {} is open", p.port),
+                "It can be reached from the local network. If that is intended, add it to expected_ports.".into(),
+            );
+        }
+    }
+
     let host = status::host(db, now)?;
     if let Some(used) = host.disk.filter(|d| *d >= l.disk_percent) {
         add(
@@ -165,6 +193,9 @@ pub type Changes = (Vec<Alert>, Vec<(String, String)>);
 /// Saves what is different from the last time.
 pub fn apply(db: &mut Connection, found: Vec<Alert>, now: i64) -> Result<Changes> {
     let tx = db.transaction()?;
+    // The same port on IPv4 and IPv6 is one problem.
+    let mut keys = HashSet::new();
+    let found: Vec<Alert> = found.into_iter().filter(|a| keys.insert(a.key.clone())).collect();
     let active: Vec<(String, String, String)> = tx
         .prepare("SELECT key, app, title FROM alerts WHERE resolved IS NULL")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?

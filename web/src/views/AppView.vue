@@ -8,7 +8,7 @@ import RangePicker from '@/components/RangePicker.vue'
 import StateIcon from '@/components/StateIcon.vue'
 import { Button } from '@/components/ui/button'
 import { api, type Detail } from '@/lib/api'
-import { ago, count, duration, ms, percent, plural, seconds, size, version } from '@/lib/format'
+import { ago, count, duration, ms, percent, plural, seconds, shortTag, size, version, when } from '@/lib/format'
 import { useRange } from '@/lib/range'
 import { message, now, overview } from '@/lib/store'
 
@@ -31,6 +31,7 @@ async function load() {
 watch(() => props.id, () => ((data.value = undefined), (error.value = '')))
 watch([() => props.id, overview], load, { immediate: true })
 
+const marks = computed(() => (data.value?.deploys ?? []).map((d) => ({ time: d.time, text: `Deployed ${shortTag(d.to)}` })))
 const app = computed(() => data.value?.app)
 const stats = computed(() => {
   const d = data.value
@@ -130,12 +131,29 @@ const hour = (t: number) => ({ from: Math.floor(t - 300), to: Math.ceil(t + 60) 
 
       <section class="grid gap-x-8 gap-y-6 px-3 py-8 md:px-5 xl:grid-cols-2">
         <template v-if="data.metrics.includes('http.server.request.duration')">
-          <MetricChart title="Requests per minute" :query="{ name: 'http.server.request.duration', app: id, agg: 'rate' }" unit="1" :scale="60" v-bind="bounds" @zoom="zoom" />
-          <MetricChart title="Response time, slowest 5%" :query="{ name: 'http.server.request.duration', app: id, agg: 'p95' }" v-bind="bounds" @zoom="zoom" />
+          <MetricChart title="Requests per minute" :query="{ name: 'http.server.request.duration', app: id, agg: 'rate' }" unit="1" :scale="60" v-bind="bounds" :marks="marks" @zoom="zoom" />
+          <MetricChart title="Response time, slowest 5%" :query="{ name: 'http.server.request.duration', app: id, agg: 'p95' }" v-bind="bounds" :marks="marks" @zoom="zoom" />
         </template>
-        <MetricChart v-if="app.containers.length" title="CPU" :query="{ name: 'container.cpu.percent', app: id, by: 'service' }" unit="%" v-bind="bounds" @zoom="zoom" />
-        <MetricChart v-if="app.containers.length" title="Memory" :query="{ name: 'container.memory.usage.total', app: id, by: 'service' }" unit="By" v-bind="bounds" @zoom="zoom" />
-        <MetricChart v-if="app.checks.length" title="Health check response" :query="{ name: 'check.duration', app: id, by: 'url' }" v-bind="bounds" @zoom="zoom" />
+        <MetricChart v-if="app.containers.length" title="CPU" :query="{ name: 'container.cpu.percent', app: id, by: 'service' }" unit="%" v-bind="bounds" :marks="marks" @zoom="zoom" />
+        <MetricChart v-if="app.containers.length" title="Memory" :query="{ name: 'container.memory.usage.total', app: id, by: 'service' }" unit="By" v-bind="bounds" :marks="marks" @zoom="zoom" />
+        <MetricChart v-if="app.checks.length" title="Health check response" :query="{ name: 'check.duration', app: id, by: 'url' }" v-bind="bounds" :marks="marks" @zoom="zoom" />
+      </section>
+
+      <section v-if="data.deploys.length || data.behind" class="px-3 pb-8 md:px-5">
+        <h2 class="mb-2 font-medium">Deploys</h2>
+        <p v-if="data.behind" class="mb-2">
+          <template v-if="data.behind.commits">
+            <a :href="`https://github.com/${data.behind.repo}/compare/${data.behind.running}...${data.behind.branch}`" target="_blank" rel="noreferrer" class="text-primary dark:text-ring hover:underline">{{ plural(data.behind.commits, 'commit') }}</a> on {{ data.behind.branch }} {{ data.behind.commits === 1 ? 'is' : 'are' }} not deployed.
+          </template>
+          <template v-else>The newest commit on {{ data.behind.branch }} is running.</template>
+        </p>
+        <ul class="grid w-fit grid-cols-[auto_auto_auto] gap-x-6 gap-y-1">
+          <li v-for="d in data.deploys" :key="d.time + d.to" class="contents">
+            <time class="text-muted-foreground tabular-nums">{{ when(d.time, now) }}</time>
+            <span class="font-mono text-[11.5px]"><span class="text-muted-foreground">{{ shortTag(d.from) }} →</span> {{ shortTag(d.to) }}</span>
+            <span class="text-muted-foreground">{{ d.services.join(', ') }}</span>
+          </li>
+        </ul>
       </section>
 
       <section v-if="data.alerts.length" class="pb-8">

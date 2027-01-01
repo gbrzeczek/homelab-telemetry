@@ -5,12 +5,12 @@ send standard [OpenTelemetry](https://opentelemetry.io/); everything is stored i
 in a web UI.
 
 It is made for a home server with about ten apps and one owner. It has no accounts, no query
-language and no clustering. Because only OTLP goes in, any other OpenTelemetry backend can take its
+language and no clustering. AI agents can read everything through MCP. Because only OTLP goes in, any other OpenTelemetry backend can take its
 place without a change to the apps.
 
 ```text
 apps ── logs, traces, metrics ─┐
-container and server metrics ──┼─▶ OpenTelemetry Collector ─▶ homelab-telemetry ─▶ UI, ntfy
+container and server metrics ──┼─▶ OpenTelemetry Collector ─▶ homelab-telemetry ─▶ UI, ntfy, MCP
 HTTP health checks ────────────┘        (collector/)           (SQLite)
 ```
 
@@ -65,10 +65,12 @@ with their failures and response times, and `http.server.request.duration` fills
 | `name` | Shown in the UI; the id by default |
 | `projects` | Compose projects, if not the same as the id |
 | `services` | `service.name`s, if not the same as the id |
-| `host` | Public hostname, for a link |
+| `host` | Public hostname: for a link, and to tell apart the apps behind one proxy |
+| `repo`, `branch` | GitHub repository, to show how many commits of `main` are not deployed yet. Needs images tagged with the commit |
 | `checks` | The URLs in the Collector's `checks.yaml` that belong to this app. The app is up while they answer with 2xx |
 
-`ignore_containers` lists containers to leave out, such as `sandbox_*`.
+`ignore_containers` lists containers to leave out, such as `sandbox_*`. `expected_ports` lists ports
+that may be open to the local network; any other one raises an alert.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -78,6 +80,8 @@ with their failures and response times, and `http.server.request.duration` fills
 | `PUBLIC_URL` | – | Address of the UI, for links in notifications |
 | `NTFY_URL`, `NTFY_TOKEN` | – | [ntfy](https://ntfy.sh) topic for alerts; off when empty |
 | `HEARTBEAT_URL` | – | Called every minute while telemetry arrives, for example a healthchecks.io check. It is the only way to hear about a server that is off |
+| `GITHUB_TOKEN` | – | For `repo`, if it is private (read-only *Contents*) |
+| `HOST_PROC` | – | Where the host's `/proc` is mounted, for the list of open ports |
 | `RETENTION_LOGS_DAYS` | `30` | |
 | `RETENTION_TRACES_DAYS` | `7` | |
 | `RETENTION_METRICS_DAYS` | `365` | As 5-minute values after 3 days, hourly after 30 |
@@ -87,11 +91,29 @@ with their failures and response times, and `http.server.request.duration` fills
 | `ALERT_CERT_DAYS` | `14` | |
 | `ALERT_ERROR_LOGS_5M` | `20` | Error entries from one app in 5 minutes |
 
+### Traffic
+
+The Traffic page counts server spans where a request first arrives: at a proxy that sends traces
+(Caddy's `tracing` directive), or at the app. It uses `client.address`, `url.path`,
+`http.response.status_code`, `user_agent.original` and `server.address`.
+
+### AI agents
+
+```bash
+claude mcp add --transport http homelab https://monitor.example.com/mcp \
+  --header "Authorization: Basic $(printf 'user:password' | base64)"
+```
+
+An agent can then search logs and traces, follow one request, and query metrics. It can't change
+anything.
+
 ## Security
 
 - The backend has **no login**. Put the UI behind a proxy that has one, on a network that no other
   container shares. `INGEST_ADDR` belongs on a network with only the Collector.
 - Any app that reaches the Collector can send data under any name. It can't read any.
+- Query strings are removed from traces before they are stored. Everything else that an app puts
+  into its logs and traces is kept, visitors' IP addresses included, for the times above.
 - The Collector sees Docker through a proxy that allows only reading the container list and stats.
 
 ## Development
@@ -109,4 +131,5 @@ cargo fmt && cargo clippy --all-targets && cargo test
 | `src/schema.rs` | The tables. Changes are new entries in `MIGRATIONS` |
 | `src/logs.rs`, `src/traces.rs`, `src/metrics.rs` | Queries |
 | `src/status.rs`, `src/alerts.rs` | The state of every app, and the alert rules |
-| `src/api.rs` | HTTP |
+| `src/traffic.rs`, `src/deploys.rs`, `src/ports.rs` | What those pages show |
+| `src/api.rs`, `src/mcp.rs` | HTTP, and the tools for agents |

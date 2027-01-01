@@ -17,6 +17,7 @@ const props = defineProps<{
   scale?: number
   max?: number
   height?: number
+  marks?: { time: number; text: string }[]
 }>()
 defineEmits<{ zoom: [from: number, to: number] }>()
 
@@ -62,7 +63,7 @@ const lines = computed<Line[]>(() => {
       <span v-if="error" class="text-bad truncate">{{ error }}</span>
     </figcaption>
     <LineChart
-      v-if="chart" :lines="lines" :from="chart.from" :to="chart.to" :step="chart.step" :format="format" :label="title" :max="max" :bytes="(unit ?? chart.unit) === 'By'" :height="height"
+      v-if="chart" :lines="lines" :from="chart.from" :to="chart.to" :step="chart.step" :format="format" :label="title" :max="max" :bytes="(unit ?? chart.unit) === 'By'" :height="height" :marks="marks"
       @zoom="(a, b) => $emit('zoom', a, b)"
     />
     <div v-else :style="{ height: `${height ?? 150}px` }" />

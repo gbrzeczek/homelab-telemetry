@@ -67,6 +67,7 @@ export interface Overview {
   host: Host
   apps: App[]
   alerts: Alert[]
+  deploys: Deploy[]
 }
 
 export interface Entry {
@@ -90,6 +91,29 @@ export interface Detail {
   /** Names of the metrics that the app has. */
   metrics: string[]
   alerts: Alert[]
+  deploys: Deploy[]
+  /** How far the running commit is behind its branch on GitHub. */
+  behind: { running: string; commits: number; repo: string; branch: string } | null
+}
+
+export interface Deploy {
+  app: string
+  services: string[]
+  from: string
+  to: string
+  time: number
+}
+
+export interface Traffic {
+  traffic: {
+    requests: number
+    sites: { app: string; requests: number; refused: number; failed: number }[]
+    clients: { address: string; private: boolean; requests: number; refused: number; last: number; agent: string; flags: string[] }[]
+    failing: { app: string; path: string; status: number; count: number; probe: boolean }[]
+  }
+  /** null: the server's /proc is not there to read. */
+  ports: { address: string; port: number; reach: 'all' | 'lan' | 'tailnet' | 'local' }[] | null
+  expected_ports: number[]
 }
 
 /** Where a request entered a service. */
@@ -185,5 +209,6 @@ export const api = {
   trace: (id: string) => get<{ trace: string; spans: Span[]; logs: Entry[] }>(`traces/${encodeURIComponent(id)}`),
   metrics: () => get<Metric[]>('metrics'),
   chart: (p: Params, signal?: AbortSignal) => get<Chart>('metrics/query', p, signal),
+  traffic: (p: Params, signal?: AbortSignal) => get<Traffic>('traffic', p, signal),
   alerts: () => get<{ alerts: Alert[]; rules: { name: string; text: string }[]; notify: boolean }>('alerts'),
 }

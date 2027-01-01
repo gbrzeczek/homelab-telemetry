@@ -86,6 +86,7 @@ export const level = (severity: number): Level => (severity >= 17 ? 'error' : se
 
 /** ghcr.io/owner/app:3f2a9c1e… → 3f2a9c1 (a commit) or the tag. */
 export function version(image: string): string {
-  const tag = image.split('@')[0]!.split('/').pop()!.split(':')[1] ?? 'latest'
-  return /^[0-9a-f]{40}$/.test(tag) ? tag.slice(0, 7) : tag
+  return shortTag(image.split('@')[0]!.split('/').pop()!.split(':')[1] ?? 'latest')
 }
+
+export const shortTag = (tag: string) => (/^[0-9a-f]{40}$/.test(tag) ? tag.slice(0, 7) : tag)

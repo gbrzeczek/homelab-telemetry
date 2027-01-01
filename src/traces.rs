@@ -75,7 +75,7 @@ pub fn search(db: &Connection, f: &Filter) -> Result<Value> {
 
     let mut next = None;
     let mut stmt = db.prepare(&format!(
-        "SELECT trace_id, span_id, app, service, name, start, duration, error, coalesce(attrs ->> '$.\"http.response.status_code\"', attrs ->> '$.\"http.status_code\"'), id,
+        "SELECT trace_id, span_id, app, service, name, start, duration, error, CAST(coalesce(attrs ->> '$.\"http.response.status_code\"', attrs ->> '$.\"http.status_code\"') AS INTEGER), id,
            (SELECT count(*) FROM spans c WHERE c.trace_id = s.trace_id), (SELECT count(*) FROM spans c WHERE c.trace_id = s.trace_id AND c.error)
          FROM spans s WHERE {} ORDER BY {order} DESC, id DESC LIMIT ?",
         sql.join(" AND ")

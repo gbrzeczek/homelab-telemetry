@@ -20,6 +20,10 @@ pub struct App {
     pub services: Vec<String>,
     /// Public hostname, for the link.
     pub host: Option<String>,
+    /// GitHub repository, such as `owner/shop`: how far the running commit is behind.
+    pub repo: Option<String>,
+    /// `main` by default.
+    pub branch: Option<String>,
     /// URLs that the Collector checks for this app.
     #[serde(default)]
     pub checks: Vec<String>,
@@ -39,6 +43,9 @@ pub struct File {
     /// Containers that don't count, by name; a trailing `*` matches the rest.
     #[serde(default)]
     pub ignore_containers: Vec<String>,
+    /// Ports that may be open beyond this machine and the tailnet, without an alert.
+    #[serde(default)]
+    pub expected_ports: Vec<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +76,10 @@ pub struct Config {
     /// Called every minute while telemetry arrives, so that an outside service notices
     /// when this one (or the whole server) is gone.
     pub heartbeat_url: Option<String>,
+    /// For the commits of private repositories.
+    pub github_token: Option<String>,
+    /// The host's /proc, to list its open ports.
+    pub host_proc: Option<PathBuf>,
     pub limits: Limits,
 }
 
@@ -105,6 +116,8 @@ impl Config {
             ntfy_token: var("NTFY_TOKEN"),
             public_url: var("PUBLIC_URL").map(|u| u.trim_end_matches('/').to_owned()),
             heartbeat_url: var("HEARTBEAT_URL"),
+            github_token: var("GITHUB_TOKEN"),
+            host_proc: var("HOST_PROC").map(Into::into),
             limits: Limits {
                 disk_percent: parse("ALERT_DISK_PERCENT", 85.0)?,
                 memory_percent: parse("ALERT_MEMORY_PERCENT", 90.0)?,

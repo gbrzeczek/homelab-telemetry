@@ -156,8 +156,8 @@ fn conditions(f: &Filter) -> (String, Vec<Sql>) {
     (sql.join(" AND "), args)
 }
 
-/// Newest first, with the cursor for the next page; or what is new since `after`.
-pub fn search(db: &Connection, f: &Filter) -> Result<Value> {
+/// Newest first; or what is new since `after`, oldest first.
+pub fn entries(db: &Connection, f: &Filter) -> Result<Vec<Entry>> {
     let (mut sql, mut args) = conditions(f);
     let limit = f.limit.unwrap_or(200).clamp(1, 1000);
     let mut order = "ts DESC, id DESC";
@@ -172,10 +172,16 @@ pub fn search(db: &Connection, f: &Filter) -> Result<Value> {
         args.push(id.parse::<i64>()?.into());
     }
     args.push(limit.into());
-    let entries: Vec<Entry> = db
+    Ok(db
         .prepare(&format!("SELECT {COLUMNS} FROM logs WHERE {sql} ORDER BY {order} LIMIT ?"))?
         .query_map(params_from_iter(args), entry)?
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, _>>()?)
+}
+
+/// A page of entries with the cursor for the next one.
+pub fn search(db: &Connection, f: &Filter) -> Result<Value> {
+    let limit = f.limit.unwrap_or(200).clamp(1, 1000);
+    let entries = entries(db, f)?;
     let next = entries.last().filter(|_| entries.len() as i64 == limit).map(|e| format!("{}:{}", e.ts, e.id));
     let newest: i64 = db.query_row("SELECT coalesce(max(id), 0) FROM logs", [], |r| r.get(0))?;
     Ok(json!({ "entries": entries, "next": next, "newest": newest }))

@@ -8,5 +8,6 @@
       "checks": ["http://telemetry:8080/health"]
     }
   ],
-  "ignore_containers": ["sandbox_*"]
+  "ignore_containers": ["sandbox_*"],
+  "expected_ports": [22]
 }

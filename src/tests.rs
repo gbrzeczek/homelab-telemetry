@@ -13,11 +13,11 @@ use serde_json::{Value, json};
 use crate::{
     alerts,
     config::{Config, File},
-    logs, metrics,
+    deploys, logs, metrics,
     otlp::{Attrs, Kind, Log, Metric, Point, Span},
     status::{self, State},
     store::{Batch, Writer, now},
-    traces,
+    traces, traffic,
 };
 
 const NS: i64 = 1_000_000_000;
@@ -35,7 +35,7 @@ fn config(dir: &std::path::Path) -> Config {
     let mut cfg = Config::from_env().unwrap();
     cfg.db = dir.join("test.db");
     cfg.file = serde_json::from_value::<File>(json!({
-        "apps": [{ "id": "shop", "projects": ["shop-prod"], "services": ["shop-api"], "checks": ["http://shop/health"] }],
+        "apps": [{ "id": "shop", "projects": ["shop-prod"], "services": ["shop-api"], "host": "shop.dev", "checks": ["http://shop/health"] }],
         "ignore_containers": ["sandbox_*"],
     }))
     .unwrap();
@@ -221,6 +221,8 @@ fn traces() {
     let spans = || {
         let mut failed = span("c", "b", "GET /thumb", 2, t + 2, 20);
         failed.error = true;
+        // Some senders write numbers as text.
+        failed.attrs = attrs(json!({ "http.response.status_code": "503" }));
         vec![
             (
                 attrs(json!({ "service.name": "shop-api" })),
@@ -249,6 +251,8 @@ fn traces() {
     assert_eq!(find(json!({ "q": "ORD http.response.status_code=200" })), ["GET /orders"]);
     assert_eq!(find(json!({ "q": "http.response.status_code=500" })).len(), 0);
 
+    let found = traces::search(&db.0.db, &serde_json::from_value(json!({ "errors": true })).unwrap()).unwrap();
+    assert_eq!(found["traces"][0]["status"], 503);
     let one = traces::one(&db.0.db, "0af7651916cd43dd8448eb211c80319c").unwrap();
     assert_eq!((one["spans"].as_array().unwrap().len(), one["logs"][0]["body"].as_str()), (3, Some("inside")));
     assert!(traces::one(&db.0.db, "").is_err());
@@ -257,6 +261,58 @@ fn traces() {
     let mut failures = traces::failures(&db.0.db, now() - 60).unwrap();
     failures.sort();
     assert_eq!(failures, [("photos".to_owned(), 1, 1), ("shop".to_owned(), 1, 0)]);
+}
+
+#[test]
+fn traffic_counts_a_request_once_and_flags_probes() {
+    let (mut db, t) = (open(), now());
+    let request = |id: &str, parent: &str, path: &str, status: i64, client: &str| {
+        let mut s = span(id, parent, "GET", 2, (t - 30) * NS, 5);
+        s.attrs =
+            attrs(json!({ "url.path": path, "http.response.status_code": status, "client.address": client, "server.address": "shop.dev" }));
+        s
+    };
+    db.0.write(Batch::Spans(vec![
+        (
+            attrs(json!({ "service.name": "proxy" })),
+            vec![
+                request("a", "", "/", 200, "100.64.0.9"),
+                request("c", "", "/.env", 404, "100.64.0.9"),
+                request("d", "", "/api", 500, "8.8.8.8"),
+            ],
+        ),
+        // The app behind the proxy, for the first request.
+        (attrs(json!({ "service.name": "shop-api" })), vec![request("b", "a", "/", 200, "172.18.0.2")]),
+    ]))
+    .unwrap();
+    let found = traffic::summary(&db.0.db, &db.0.cfg, t - 600, t).unwrap();
+    assert_eq!((found.requests, found.sites.len()), (3, 1));
+    let site = &found.sites[0];
+    assert_eq!((site.app.as_str(), site.requests, site.refused, site.failed), ("shop", 3, 1, 1));
+    let c = &found.clients[0];
+    assert_eq!((c.address.as_str(), c.private, c.requests, c.flags.len()), ("100.64.0.9", true, 2, 1));
+    assert_eq!(found.failing.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/api", "/.env"]);
+    let keys: Vec<_> = alerts::evaluate(&db.0.db, &db.0.cfg, t).unwrap().into_iter().map(|a| a.key).collect();
+    assert_eq!(keys, ["client:100.64.0.9"]);
+}
+
+#[test]
+fn deploys_are_containers_with_another_image() {
+    let (mut db, t) = (open(), now());
+    let mut run = |id: &str, service: &str, image: &str, ts: i64| {
+        let mut c = container(&id.repeat(64), service);
+        c["container.image.name"] = json!(image);
+        c["container.label.com.docker.compose.service"] = json!(service);
+        db.metrics(c, vec![metric("container.uptime", Kind::Gauge, json!({}), ts, 1.0)]);
+    };
+    run("a", "api", "ghcr.io/x/shop:1", t - 5000);
+    run("b", "jobs", "ghcr.io/x/shop:1", t - 5000);
+    run("c", "api", "ghcr.io/x/shop:1", t - 4000); // only created again
+    run("d", "api", "ghcr.io/x/shop:2", t - 300);
+    run("e", "jobs", "ghcr.io/x/shop:2", t - 270);
+    let found = deploys::list(&db.0.db, Some("shop"), 10).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].from.as_str(), found[0].to.as_str(), found[0].services.len(), found[0].time), ("1", "2", 2, t - 300));
 }
 
 fn check(t: i64, code: i64) -> Vec<Metric> {

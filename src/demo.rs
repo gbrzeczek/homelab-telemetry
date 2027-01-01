@@ -75,12 +75,15 @@ fn attrs(v: Value) -> Attrs {
     }
 }
 
-fn container(app: &str, service: &str) -> Attrs {
-    let id: String = format!("{app}{service}").bytes().cycle().take(32).map(|b| format!("{b:02x}")).collect();
+fn container(app: &str, service: &str, ts: i64) -> Attrs {
+    // The shop was deployed five hours ago.
+    let new = app == "shop" && service != "db" && ts > now() - 5 * 3600;
+    let id: String = format!("{new}{app}{service}").bytes().cycle().take(32).map(|b| format!("{b:02x}")).collect();
+    let commit = if new { "9b1d0e7c2a4f6b8d0c1e3f5a7b9d1c3e5f7a9b0c" } else { "3f2a9c1e5b7d4f60a1b2c3d4e5f60718293a4b5c" };
     attrs(json!({
         "container.id": id,
         "container.name": format!("{app}-{service}-1"),
-        "container.image.name": format!("ghcr.io/example/{app}:{}", "3f2a9c1e5b7d4f60a1b2c3d4e5f60718293a4b5c"),
+        "container.image.name": if service == "db" { "postgres:18.7-alpine".into() } else { format!("ghcr.io/example/{app}:{commit}") },
         "container.label.com.docker.compose.project": app,
         "container.label.com.docker.compose.service": service,
     }))
@@ -121,7 +124,7 @@ fn metrics(ts: i64, r: &mut Random) -> Vec<(Attrs, Vec<Metric>)> {
                     f64::from(u8::from(state == is)),
                 ));
             }
-            out.push((container(app, service), list));
+            out.push((container(app, service, ts), list));
         }
     }
     let (cpu, memory) = (0.05 + 0.3 * wave(ts, r), 0.3 + 0.08 * wave(ts, r));
@@ -231,6 +234,7 @@ fn requests(from: i64, seconds: i64, r: &mut Random) -> Vec<Batch> {
         let start = from * NS + (r.next() * seconds as f64 * NS as f64) as i64;
         let ms = |v: f64| (v * 1e6) as i64;
         let mut at = start + ms(0.4);
+        let client = *r.pick(&["203.0.113.7", "203.0.113.90", "198.51.100.23", "100.100.4.2"]);
         let root = r.id(16);
         let (ids, x, y) = ([r.id(16), r.id(16), r.id(16)], r.next(), r.next());
         let [first, second, third] = ids;
@@ -303,7 +307,7 @@ fn requests(from: i64, seconds: i64, r: &mut Random) -> Vec<Batch> {
             duration: end - start,
             error: failed,
             attrs: attrs(
-                json!({ "http.request.method": method, "http.route": path, "http.response.status_code": if failed { 502 } else { 200 } }),
+                json!({ "http.request.method": method, "http.route": path, "http.response.status_code": if failed { 502 } else { 200 }, "client.address": client, "user_agent.original": "Mozilla/5.0 (demo)", "server.address": "shop.example.com" }),
             ),
             ..Span::default()
         });
@@ -319,6 +323,21 @@ fn requests(from: i64, seconds: i64, r: &mut Random) -> Vec<Batch> {
         let s = (end - start) as f64 / 1e9;
         total += s;
         buckets[BOUNDS.iter().position(|b| s <= *b).unwrap_or(BOUNDS.len())] += 1.0;
+    }
+    // Once in a while somebody tries the door.
+    if r.next() < 0.03 {
+        for path in ["/.env", "/wp-login.php", "/.git/config"] {
+            shop.push(Span {
+                trace_id: r.id(32),
+                span_id: r.id(16),
+                name: "GET".into(),
+                kind: 2,
+                start: from * NS,
+                duration: 300_000,
+                attrs: attrs(json!({ "url.path": path, "http.response.status_code": 404, "client.address": "192.0.2.66", "user_agent.original": "python-requests/2.32" })),
+                ..Span::default()
+            });
+        }
     }
     let point = Point { ts: from * NS, count: n as f64, sum: total, buckets, ..Point::default() };
     let metric = Metric {

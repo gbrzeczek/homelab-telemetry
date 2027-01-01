@@ -23,17 +23,18 @@ use tower_http::{compression::CompressionLayer, decompression::RequestDecompress
 use crate::{
     alerts,
     config::Config,
-    logs, metrics, otlp,
+    deploys, logs, mcp, metrics, otlp, ports,
     reader::Reader,
     status,
     store::{Batch, Store, now, now_ns},
-    traces,
+    traces, traffic,
 };
 
 #[derive(Clone)]
 pub struct App {
     pub cfg: Arc<Config>,
     pub reader: Reader,
+    pub versions: deploys::Versions,
 }
 
 pub struct Error(anyhow::Error);
@@ -117,9 +118,11 @@ pub fn ui(app: App) -> Router {
         .route("/api/traces/{id}", get(trace_page))
         .route("/api/metrics", get(metric_catalog))
         .route("/api/metrics/query", get(metric_query))
+        .route("/api/traffic", get(traffic_page))
         .route("/api/alerts", get(alert_list))
         .route("/api/{*rest}", get(async || StatusCode::NOT_FOUND))
         .route("/health", get(health))
+        .route("/mcp", post(mcp::handle))
         .fallback(asset)
         .layer(CompressionLayer::new())
         .layer(header(
@@ -169,6 +172,7 @@ async fn overview(State(app): State<App>) -> Answer {
             "host": status::host(db, now)?,
             "apps": status::apps(db, &cfg, now)?,
             "alerts": alerts::list(db, None, 20)?,
+            "deploys": deploys::list(db, None, 5)?,
         }))
     });
     Ok(Json(body.await?))
@@ -177,6 +181,7 @@ async fn overview(State(app): State<App>) -> Answer {
 async fn app_page(State(app): State<App>, Path(id): Path<String>) -> Answer {
     let cfg = app.cfg.clone();
     let now = now();
+    let behind = app.versions.lock().unwrap().get(&id).cloned();
     let body = app.reader.run(move |db| {
         let found = status::apps(db, &cfg, now)?.into_iter().find(|a| a.id == id);
         let found = found.ok_or_else(|| anyhow!("There is no app {id}."))?;
@@ -196,6 +201,8 @@ async fn app_page(State(app): State<App>, Path(id): Path<String>) -> Answer {
             "operations": traces::operations(db, &id, now - 86_400)?,
             "metrics": metrics::names(db, &id)?,
             "alerts": alerts::list(db, Some(&id), 10)?,
+            "deploys": deploys::list(db, Some(&id), 20)?,
+            "behind": behind,
         }))
     });
     Ok(Json(body.await?))
@@ -223,6 +230,23 @@ async fn metric_catalog(State(app): State<App>) -> Answer {
 
 async fn metric_query(State(app): State<App>, Query(q): Query<metrics::Query>) -> Answer {
     Ok(Json(app.reader.run(move |db| metrics::query(db, &q, now())).await?))
+}
+
+#[derive(Deserialize)]
+struct Range {
+    from: Option<i64>,
+    to: Option<i64>,
+}
+
+async fn traffic_page(State(app): State<App>, Query(r): Query<Range>) -> Answer {
+    let cfg = app.cfg.clone();
+    let body = app.reader.run(move |db| {
+        let to = r.to.unwrap_or_else(now);
+        let found = traffic::summary(db, &cfg, r.from.unwrap_or(to - 86_400), to)?;
+        let ports = cfg.host_proc.as_deref().map(ports::read);
+        Ok(json!({ "traffic": found, "ports": ports, "expected_ports": cfg.file.expected_ports }))
+    });
+    Ok(Json(body.await?))
 }
 
 #[derive(Deserialize)]
